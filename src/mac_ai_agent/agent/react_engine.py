@@ -2,6 +2,7 @@ import asyncio
 import logging
 from pathlib import Path
 import re
+from typing import Optional, Any
 
 from mac_ai_agent.agent.tool_registry import ToolRegistry
 from mac_ai_agent.automation.engine import AutomationEngine
@@ -15,7 +16,12 @@ from mac_ai_agent.vision.models import ImageRegion
 from mac_ai_agent.vision.ocr import OCRReader
 from mac_ai_agent.vision.screen_analysis import ScreenAnalyzer
 from mac_ai_agent.vision.screenshot import ScreenshotService
+from mac_ai_agent.llm.ollama_client import OllamaClient
 from mac_ai_agent.workflows.manager import WorkflowManager
+from mac_ai_agent.agent.observation_manager import ObservationManager
+from mac_ai_agent.vision.vision_manager import VisionManager
+from mac_ai_agent.agent.reflection_engine import ReflectionEngine
+from mac_ai_agent.agent.recovery_manager import RecoveryManager
 
 
 logger = logging.getLogger(__name__)
@@ -41,7 +47,19 @@ class ReactEngine:
         self.screen_analyzer = ScreenAnalyzer(self.screenshots, self.ocr)
         self.metatrader = MetaTraderAnalyzer()
         self.finance = FinancialIntelligence(output_dir=config.data_dir / "charts", ocr_engine=self.ocr)
+        self.llm = OllamaClient(config)
         self.workflows = WorkflowManager()
+        
+        # Observation-Feedback system
+        self.vision_manager = VisionManager(
+            screenshot=self.screenshots,
+            ocr=self.ocr,
+            analyzer=self.screen_analyzer
+        )
+        self.observation_manager = ObservationManager(self.vision_manager)
+        self.reflection_engine = ReflectionEngine(self.llm)
+        self.recovery_manager = RecoveryManager(self.llm)
+        
         self.tools = ToolRegistry()
         self._register_tools()
 
@@ -63,24 +81,40 @@ class ReactEngine:
                 task.traces.append(trace)
 
                 if trace.verified:
+                    logger.info("react.iteration.success", extra={"task_id": task.task_id})
                     return self._result_from_trace(command, trace, action_result, success=True)
 
-                if not action_result.data.get("retry", False):
+                # Verification failed, attempt recovery
+                recovery = self.recovery_manager.handle_failure(
+                    goal=command.raw_text,
+                    failed_command=command,
+                    observation=trace.observation
+                )
+
+                if recovery.should_retry:
+                    logger.info("react.recovery.retry", extra={"task_id": task.task_id})
+                    continue # Try the same command again in next iteration
+                
+                if recovery.should_ask_clarification:
                     return AgentResult(
                         command_id=command.command_id,
                         success=False,
-                        message=action_result.message,
-                        data={"traces": [trace.__dict__ for trace in task.traces]},
+                        message=recovery.clarification_question or "I'm stuck. How should I proceed?"
                     )
+                
+                if recovery.alternative_tool:
+                    logger.info("react.recovery.fallback", extra={"task_id": task.task_id, "tool": recovery.alternative_tool})
+                    # Change the intent for the next iteration
+                    command = AgentCommand(
+                        raw_text=command.raw_text,
+                        intent=recovery.alternative_tool,
+                        payload=command.payload,
+                        args=command.args
+                    )
+                    task.command = command
+                    continue
 
-                logger.warning(
-                    "react.retry",
-                    extra={
-                        "task_id": task.task_id,
-                        "iteration": iteration,
-                        "observation": trace.observation,
-                    },
-                )
+                return action_result
 
             return AgentResult(
                 command_id=command.command_id,
@@ -104,8 +138,14 @@ class ReactEngine:
         thought = self._reason(command)
         plan = self._plan(command)
         action_result = self._act(command)
-        observation = self._observe(action_result)
-        verified = self._verify(action_result)
+        
+        # Feedback Integration: Observe the screen state after desktop actions
+        screen_obs = None
+        if command.intent in {"desktop", "browser", "extract_text", "screenshot"}:
+            screen_obs = self.observation_manager.capture_screen_state()
+            
+        observation = self._observe(action_result, screen_obs)
+        verified = self._verify(command, observation)
 
         logger.info(
             "react.step",
@@ -131,34 +171,32 @@ class ReactEngine:
         )
 
     def _reason(self, command: AgentCommand) -> str:
-        if command.intent in {"help", "tools", "memory"}:
-            return "The request asks for local agent information."
-        if command.intent == "workflow":
-            return "The request should be resolved by running a registered workflow."
-        if command.intent == "desktop":
-            return "The request is a natural language desktop automation instruction."
-        return f"The request maps directly to the '{command.intent}' tool."
+        prompt = f"""
+        Goal: {command.raw_text}
+        Action: {command.intent}
+        Args: {command.args}
+        
+        Task: Provide a concise thought about how to approach this specific step.
+        What are you trying to achieve right now?
+        """
+        try:
+            return self.llm.generate(prompt=prompt, options={"temperature": 0.7}).strip()
+        except Exception:
+            return f"Analyzing how to use {command.intent} for the goal."
 
     def _plan(self, command: AgentCommand) -> str:
-        plans = {
-            "empty": "Ask the user to provide a command.",
-            "help": "List available commands and examples.",
-            "tools": "List registered tools.",
-            "memory": "Load recent conversation memories.",
-            "remember": "Save the provided text as a memory note.",
-            "screenshot": "Capture the current desktop and save it to the screenshot folder.",
-            "ocr": "Read text from the image path supplied in the command payload.",
-            "extract_text": "Capture the screen or requested region, then extract OCR text.",
-            "screen_analysis": "Capture the screen and summarize OCR, UI elements, and chart-like regions.",
-            "screen_summary": "Capture the screen and return a concise visible-content summary.",
-            "browser": "Open the supplied URL and return the page title.",
-            "finance": "Load the supplied CSV and create a simple financial summary.",
-            "metatrader": "Load the exported MetaTrader CSV and summarize its columns.",
-            "workflow": "Look up the workflow and execute its steps sequentially.",
-            "desktop": "Send the instruction to the desktop automation engine.",
-            "clear": "Clear short-term conversation memory where supported.",
-        }
-        return plans.get(command.intent, "Report that the command is unknown.")
+        prompt = f"""
+        Goal: {command.raw_text}
+        Action: {command.intent}
+        Args: {command.args}
+        
+        Task: Provide a concise execution plan for this specific step.
+        What tool parameters will you use?
+        """
+        try:
+            return self.llm.generate(prompt=prompt, options={"temperature": 0.0}).strip()
+        except Exception:
+            return f"Executing {command.intent} with arguments {command.args}."
 
     def _act(self, command: AgentCommand) -> AgentResult:
         tool = self.tools.get(command.intent)
@@ -175,13 +213,20 @@ class ReactEngine:
         )
         return tool.handler(command)
 
-    @staticmethod
-    def _observe(result: AgentResult) -> str:
-        return result.message
+    def _observe(self, result: AgentResult, screen_obs: Optional[Any] = None) -> str:
+        msg = result.message
+        if screen_obs and screen_obs.success:
+            feedback = self.observation_manager.format_for_llm(screen_obs)
+            msg = f"{msg}\n\n[Post-Action Observation]\n{feedback}"
+        return msg
 
-    @staticmethod
-    def _verify(result: AgentResult) -> bool:
-        return result.success
+    def _verify(self, command: AgentCommand, observation: str) -> bool:
+        # Reflection Loop: Use LLM to evaluate if we are on track
+        return self.reflection_engine.reflect(
+            goal=command.raw_text,
+            last_action=command.intent,
+            observation=observation
+        )
 
     @staticmethod
     def _result_from_trace(
@@ -215,6 +260,7 @@ class ReactEngine:
         self.tools.register("metatrader", "Summarize exported MetaTrader CSV data.", self._tool_metatrader)
         self.tools.register("workflow", "Run a registered workflow by name.", self._tool_workflow)
         self.tools.register("desktop", "Route a natural language desktop instruction.", self._tool_desktop)
+        self.tools.register("chat", "Handle general conversation with AI.", self._tool_chat)
         self.tools.register("clear", "Clear the current in-memory task queue.", self._tool_clear)
 
     def _tool_empty(self, command: AgentCommand) -> AgentResult:
@@ -363,9 +409,12 @@ class ReactEngine:
         )
 
     def _tool_browser(self, command: AgentCommand) -> AgentResult:
-        if not command.payload:
-            return AgentResult(command.command_id, False, "Provide a URL or browser command after /browser.")
-        result = asyncio.run(self.browser.run_command(command.payload))
+        # Use query or url from structured args if available, else fallback to payload
+        query = command.args.get("query") or command.args.get("url") or command.payload
+        if not query:
+            return AgentResult(command.command_id, False, "Provide a URL or search query.")
+            
+        result = asyncio.run(self.browser.run_command(query))
         return AgentResult(
             command.command_id,
             result.success,
@@ -385,24 +434,82 @@ class ReactEngine:
 
     def _tool_metatrader(self, command: AgentCommand) -> AgentResult:
         if not command.payload:
-            return AgentResult(command.command_id, False, "Provide a CSV path after /metatrader.")
+            return AgentResult(command.command_id, False, "Provide a MT5 CSV path.")
         summary = self.metatrader.analyze_export(Path(command.payload))
         return AgentResult(command.command_id, True, summary)
 
     def _tool_workflow(self, command: AgentCommand) -> AgentResult:
         if not command.payload:
-            return AgentResult(command.command_id, False, "Provide a workflow name after /workflow.")
+            return AgentResult(command.command_id, False, "Provide a workflow name.")
         message = self.workflows.run(command.payload, self._act)
         success = "was not found" not in message and "status: failed" not in message.lower()
         return AgentResult(command.command_id, success, message)
 
     def _tool_desktop(self, command: AgentCommand) -> AgentResult:
-        result = self.automation.run_desktop_command(command.payload)
+        # 1. Handle structured args from the LLM planner
+        action_type = command.args.get("action")
+        instruction = command.payload
+        
+        if action_type == "open_app" and "app_name" in command.args:
+            instruction = f"open {command.args['app_name']}"
+        elif action_type == "click" and "x" in command.args and "y" in command.args:
+            instruction = f"click {command.args['x']} {command.args['y']}"
+        elif action_type == "search_google" and "query" in command.args:
+            instruction = f"search google for {command.args['query']}"
+        elif action_type == "create_file" and "path" in command.args and "content" in command.args:
+            from mac_ai_agent.automation.models import AutomationAction
+            action_obj = AutomationAction("create_file", "Create a file", (command.args["path"], command.args["content"]))
+            result = self.automation.run_action(action_obj)
+            return AgentResult(command.command_id, result.success, result.message, result.data)
+        elif action_type and not instruction:
+            # Fallback: if 'action' is provided but no payload, use 'action' as instruction
+            instruction = action_type
+            
+        if not instruction:
+            return AgentResult(command.command_id, False, "Provide a desktop action.")
+            
+        result = self.automation.run_desktop_command(instruction)
+        
+        # Fallback to LLM chat if the automation instruction is unsupported
+        if not result.success and "Unsupported automation instruction" in result.message:
+            logger.info("react.desktop.fallback_to_chat", extra={"instruction": action})
+            return self._tool_chat(command)
+            
+        return AgentResult(command.command_id, result.success, result.message, result.data)
+
+    def _tool_chat(self, command: AgentCommand) -> AgentResult:
+        """
+        Directly uses Ollama to respond to the user request.
+        """
+        # Load memory for context
+        context = self.memory.context_snapshot()
+        recent_messages = context.get("conversation", [])
+        
+        messages = []
+        # Add system prompt
+        messages.append({
+            "role": "system", 
+            "content": (
+                "You are a helpful macOS AI desktop agent. "
+                "You can help with automation and general questions. "
+                "Keep your answers concise and professional."
+            )
+        })
+        
+        # Add history (last 5 messages)
+        for msg in recent_messages[-5:]:
+            messages.append({"role": msg["role"], "content": msg["content"]})
+            
+        # Add current user message
+        messages.append({"role": "user", "content": command.payload or command.raw_text})
+        
+        response = self.llm.chat(messages)
+        
         return AgentResult(
-            command.command_id,
-            result.success,
-            result.message,
-            result.data,
+            command_id=command.command_id,
+            success=True,
+            message=response,
+            data={"llm_response": True}
         )
 
     def _tool_clear(self, command: AgentCommand) -> AgentResult:

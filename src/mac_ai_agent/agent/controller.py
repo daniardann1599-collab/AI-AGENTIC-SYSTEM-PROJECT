@@ -1,10 +1,13 @@
 import logging
 
 from mac_ai_agent.agent.command_parser import CommandParser
+from mac_ai_agent.agent.intent_interpreter import IntentInterpreter
+from mac_ai_agent.agent.action_planner import ActionPlanner
 from mac_ai_agent.agent.react_engine import ReactEngine
 from mac_ai_agent.agent.task_queue import TaskQueue
 from mac_ai_agent.core.config import AppConfig
-from mac_ai_agent.core.events import AgentResult, AgentTask, TaskStatus
+from mac_ai_agent.llm.ollama_client import OllamaClient
+from mac_ai_agent.core.events import AgentCommand, AgentResult, AgentTask, TaskStatus
 from mac_ai_agent.core.security import SecurityManager
 from mac_ai_agent.memory.memory_manager import MemoryManager
 
@@ -21,7 +24,13 @@ class AgentController:
         self.config = config
         self.memory = memory
         self.max_tasks_per_request = config.max_tasks_per_request
-        self.parser = CommandParser()
+        
+        # Initialize LLM and Intent Interpretation
+        self.llm = OllamaClient(config)
+        self.interpreter = IntentInterpreter(self.llm)
+        self.planner = ActionPlanner(self.llm)
+        self.parser = CommandParser(self.interpreter)
+        
         self.security = SecurityManager()
         self.pending_confirmations: dict[str, str] = {}
         self.react_engine = ReactEngine(
@@ -114,11 +123,32 @@ class AgentController:
             self.memory.add_conversation_message("assistant", result.message, result.command_id)
             return result
 
+        all_reasoning = []
         for command in commands:
-            self.task_queue.add(AgentTask(command=command))
+            # Expand high-level commands into detailed execution plans
+            plan = self.planner.create_plan(
+                goal=raw_text,
+                intent=command.intent,
+                payload=command.payload
+            )
+            if plan.reasoning:
+                all_reasoning.append(plan.reasoning)
+            
+            for step in plan.steps:
+                # Convert plan step to executable command
+                step_command = AgentCommand(
+                    raw_text=raw_text,
+                    intent=step.tool,
+                    payload=step.args.get("payload") or step.args.get("action") or step.args.get("query") or str(step.args),
+                    args=step.args
+                )
+                self.task_queue.add(AgentTask(command=step_command))
 
         completed_tasks = self._drain_queue()
         result = self._combine_results(completed_tasks)
+        if all_reasoning:
+            result.data["plan_reasoning"] = all_reasoning
+        
         self.memory.add_conversation_message("assistant", result.message, result.command_id)
         return result
 
@@ -183,13 +213,9 @@ class AgentController:
                     "intent": task.command.intent,
                     "message": result_message,
                     "data": task.result.data if task.result else {},
+                    "traces": [trace.__dict__ for trace in task.traces]
                 }
             )
-            for trace in task.traces:
-                trace_lines.append(
-                    f"{index}.{trace.phase}: plan={trace.plan}; action={trace.action}; "
-                    f"observation={trace.observation}; verified={trace.verified}"
-                )
 
         return AgentResult(
             command_id=tasks[0].command.command_id,
@@ -197,7 +223,6 @@ class AgentController:
             message="\n".join(messages),
             data={
                 "task_count": len(tasks),
-                "traces": trace_lines,
                 "task_results": task_results,
                 **(tasks[-1].result.data if tasks[-1].result else {}),
             },

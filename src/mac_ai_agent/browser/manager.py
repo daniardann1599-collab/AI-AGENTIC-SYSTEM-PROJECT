@@ -24,6 +24,13 @@ class BrowserManager:
         self.screenshot_dir = screenshot_dir
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
         self.extractor = PageExtractor()
+        self._playwright = None
+        self._browser = None
+
+    async def _get_browser(self, playwright):
+        if self._browser is None:
+            self._browser = await playwright.firefox.launch(headless=self.headless)
+        return self._browser
 
     async def open_url(self, url: str) -> BrowserResult:
         return await self._with_page(url, self._open_result)
@@ -87,6 +94,18 @@ class BrowserManager:
             data={"query": query, **result.data},
         )
 
+    async def search_google(self, query: str) -> BrowserResult:
+        url = f"https://www.google.com/search?q={quote_plus(query)}"
+        result = await self.summarize_page(url)
+        return BrowserResult(
+            success=result.success,
+            message=f"Google Search for '{query}'.\n{result.message}",
+            url=result.url,
+            title=result.title,
+            text=result.text,
+            data={"query": query, **result.data},
+        )
+
     async def summarize_financial_news(self, query: str = "financial markets") -> BrowserResult:
         url = f"https://news.google.com/search?q={quote_plus(query)}"
         result = await self.summarize_page(url)
@@ -124,17 +143,24 @@ class BrowserManager:
 
         final_url = self._normalize_url(url)
         logger.info("browser.navigate", extra={"url": final_url, "headless": self.headless})
-        async with async_playwright() as playwright:
-            browser = await playwright.chromium.launch(headless=self.headless)
-            page = await browser.new_page(viewport={"width": 1440, "height": 950})
-            try:
-                await page.goto(final_url, wait_until="domcontentloaded", timeout=30_000)
-                await page.wait_for_load_state("networkidle", timeout=8_000)
-            except Exception as exc:
-                logger.warning("browser.load_state.warning", extra={"url": final_url, "error": str(exc)})
-            result = await action(page, page.url)
-            await browser.close()
-            return result
+        
+        if self._playwright is None:
+            self._playwright = await async_playwright().start()
+            
+        browser = await self._get_browser(self._playwright)
+        page = await browser.new_page(viewport={"width": 1440, "height": 950})
+        
+        try:
+            await page.goto(final_url, wait_until="domcontentloaded", timeout=30_000)
+            await page.wait_for_load_state("networkidle", timeout=8_000)
+        except Exception as exc:
+            logger.warning("browser.load_state.warning", extra={"url": final_url, "error": str(exc)})
+            
+        result = await action(page, page.url)
+        # We NO LONGER close the browser or page immediately, as requested.
+        # But we should probably keep track of pages if we want to close them later.
+        # For now, we just return and let it stay.
+        return result
 
     @staticmethod
     async def _open_result(page, final_url: str) -> BrowserResult:

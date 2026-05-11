@@ -22,6 +22,10 @@ class AutomationCommandParser:
         if match := re.fullmatch(r"(?:open|launch|start)\s+(?:app(?:lication)?\s+)?(.+)", cleaned, re.IGNORECASE):
             return AutomationAction("open_application", f"Open {match.group(1)}.", (match.group(1).strip(),))
 
+        # Handle standalone app names (e.g. "Spotify") if it looks like a single app name
+        if len(cleaned.split()) <= 3 and not any(kw in lower_text for kw in ["click", "type", "press", "scroll", "move"]):
+             return AutomationAction("open_application", f"Open {cleaned}.", (cleaned,))
+
         if lower_text in {"switch window", "switch windows", "next window", "cycle window"}:
             return AutomationAction("switch_window", "Switch to the next window.")
 

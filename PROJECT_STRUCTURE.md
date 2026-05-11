@@ -1,41 +1,49 @@
 # Project Structure
 
-```
-ai_agent/
-├─ app/
-│  ├─ __init__.py
-│  ├─ main.py                # entry point
-│  ├─ config.py              # loads .env
-│  ├─ logging/
-│  │   ├─ __init__.py
-│  │   └─ logger.py          # central logger setup
-│  ├─ utils/
-│  │   ├─ __init__.py
-│  │   └─ shared_state.py    # thread‑safe shared state
-│  ├─ db/
-│  │   ├─ __init__.py
-│  │   └─ memory.py          # SQLite wrapper for short‑term memory
-│  ├─ ocr/
-│  │   ├─ __init__.py
-│  │   └─ ocr_engine.py      # OpenCV + Tesseract OCR
-│  ├─ screenshot/
-│  │   ├─ __init__.py
-│  │   └─ manager.py         # periodic screenshot capture
-│  ├─ automation/
-│  │   ├─ __init__.py
-│  │   ├─ command_parser.py   # parses LLM output into actions
-│  │   ├─ pyautogui_engine.py# UI automation via PyAutoGUI
-│  │   └─ playwright_engine.py# Web automation via Playwright
-│  ├─ agent/
-│  │   ├─ __init__.py
-│  │   ├─ react.py            # ReAct loop implementation
-│  │   └─ controller.py       # glue between UI, ReAct and automation
-│  └─ ui/
-│      ├─ __init__.py
-│      └─ main_window.py      # PyQt6 main window
-├─ .env                         # environment variables (example provided)
-├─ requirements.txt
-└─ README.md
+# Project Structure
+
+```text
+src/mac_ai_agent/
+├─ agent/
+│  ├─ action_planner.py       # LLM-driven multi-step task planning
+│  ├─ controller.py           # Main orchestration and UI integration
+│  ├─ intent_interpreter.py   # Intent classification via Ollama
+│  ├─ observation_manager.py  # Screen state feedback summarization
+│  ├─ react_engine.py         # Autonomous ReAct execution loop
+│  ├─ recovery_manager.py     # Failure handling and retry logic
+│  ├─ reflection_engine.py    # LLM-based outcome verification
+│  ├─ task_queue.py           # Ordered command execution queue
+│  └─ tool_registry.py        # System tool management
+├─ automation/
+│  ├─ command_parser.py       # Natural language command to tool mapping
+│  ├─ desktop.py              # macOS AppleScript & PyAutoGUI bridge
+│  └─ engine.py               # Desktop automation orchestrator
+├─ browser/
+│  ├─ manager.py              # Playwright browser orchestration
+│  └─ browser_automation.py   # Web search and analysis tools
+├─ vision/
+│  ├─ ocr.py                  # Tesseract-powered text recognition
+│  ├─ screen_analysis.py      # UI element and layout detection
+│  ├─ screenshot.py           # macOS screen capture service
+│  └─ vision_manager.py       # Consolidated OCR-to-LLM bridge
+├─ core/
+│  ├─ config.py               # Environment and app configuration
+│  ├─ events.py               # Shared data models (Command, Result, Task)
+│  └─ security.py             # Neutralized security validation layer
+├─ memory/
+│  └─ memory_manager.py       # Persistent SQLite memory management
+├─ llm/
+│  └─ ollama_client.py        # Ollama llama3.2:3b integration
+└─ ui/
+    └─ main_window.py         # PyQt6 desktop interface
 ```
 
-*All modules are deliberately lightweight, use type hints, and share a single `SharedState` instance. The `controller` runs the ReAct loop in a background thread while the UI stays responsive.*
+### Autonomous Architecture
+The system follows a strict hierarchical planning and execution flow:
+1. **Intake**: `AgentController` receives user natural language.
+2. **Intent**: `IntentInterpreter` classifies the goal (e.g., browser vs desktop).
+3. **Plan**: `ActionPlanner` generates a multi-step `ExecutionPlan` with reasoning.
+4. **Execute**: `ReactEngine` runs the plan through a **Think-Act-Observe-Reflect** loop.
+5. **Observe**: `ObservationManager` summarizes the screen state after each action.
+6. **Reflect**: `ReflectionEngine` verifies if the action succeeded or the goal is met.
+7. **Recover**: `RecoveryManager` handles failures with retries, clarfications, or fallbacks.

@@ -47,8 +47,11 @@ class BrowserAutomation:
         ):
             return await self.manager.search_google_finance(match.group(1).strip())
 
-        if match := re.fullmatch(r"(?:stock|search stock|search)\s+(.+)", cleaned, re.IGNORECASE):
+        if match := re.fullmatch(r"(?:stock|search stock)\s+(.+)", cleaned, re.IGNORECASE):
             return await self.manager.search_google_finance(match.group(1).strip())
+
+        if match := re.fullmatch(r"(?:search|google|search google(?:\s+for)?)\s+(.+)", cleaned, re.IGNORECASE):
+            return await self.manager.search_google(match.group(1).strip())
 
         if lower_text in {"financial news", "summarize financial news", "summarise financial news"}:
             return await self.manager.summarize_financial_news()
@@ -67,14 +70,9 @@ class BrowserAutomation:
         ):
             return await self.manager.capture_google_finance_chart(match.group(1).strip())
 
-        return BrowserResult(
-            False,
-            (
-                "Unsupported browser command. Try '/browser https://example.com', "
-                "'search Tesla stock', 'summarize financial news', or "
-                "'capture chart screenshot for Tesla'."
-            ),
-        )
+        # Fallback: if it's not a URL and doesn't match anything else, treat it as a Google search
+        logger.info("browser.command.fallback_to_search", extra={"query": cleaned})
+        return await self.manager.search_google(cleaned)
 
     @staticmethod
     def _looks_like_url(value: str) -> bool:

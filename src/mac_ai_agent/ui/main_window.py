@@ -27,6 +27,7 @@ from mac_ai_agent.ui.widgets.panel import Panel
 from mac_ai_agent.ui.widgets.response_panel import ResponsePanel
 from mac_ai_agent.ui.widgets.screenshot_preview import ScreenshotPreview
 from mac_ai_agent.ui.widgets.workflow_monitor import WorkflowMonitor
+from mac_ai_agent.ui.widgets.reasoning_panel import ReasoningPanel
 from mac_ai_agent.ui.workers import CommandWorker
 
 
@@ -62,6 +63,7 @@ class MainWindow(QMainWindow):
         self.screenshot_preview = ScreenshotPreview()
         self.log_panel = LogPanel()
         self.workflow_monitor = WorkflowMonitor()
+        self.reasoning_panel = ReasoningPanel()
         self.debug_console = DebugConsole()
 
         self.status_pill = QLabel("READY")
@@ -160,9 +162,10 @@ class MainWindow(QMainWindow):
 
     def _build_right_panel(self) -> QWidget:
         tabs = QTabWidget()
+        tabs.addTab(Panel("AI Reasoning Trace", self.reasoning_panel), "Reasoning")
         tabs.addTab(Panel("Workflow Monitor", self.workflow_monitor), "Workflow")
-        tabs.addTab(Panel("Debug Console", self.debug_console), "Debug")
         tabs.addTab(Panel("Action Log Console", self.log_panel), "Logs")
+        tabs.addTab(Panel("Debug Console", self.debug_console), "Debug")
         tabs.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         return tabs
 
@@ -182,6 +185,7 @@ class MainWindow(QMainWindow):
 
         self.chat_panel.add_user_message(raw_text)
         self.response_panel.show_response("Running command...")
+        self.reasoning_panel.clear()
         self.debug_console.show_data({"command": raw_text, "state": "running"})
         if self.runtime_state:
             self.runtime_state.mark_running()
@@ -206,6 +210,7 @@ class MainWindow(QMainWindow):
         status = "OK" if result.success else "ERROR"
         self.chat_panel.add_agent_message(result.message)
         self.response_panel.show_response(result.message)
+        self.reasoning_panel.update_from_result_data(result.data)
         self.workflow_monitor.update_from_result_data(result.data)
         self.debug_console.show_data(
             {

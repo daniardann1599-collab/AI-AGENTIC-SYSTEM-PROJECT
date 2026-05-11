@@ -161,6 +161,24 @@ class DesktopAutomation:
             verification.data,
         )
 
+    def create_file(self, file_path: str, content: str) -> AutomationResult:
+        logger.info("automation.file.create", extra={"path": file_path})
+        try:
+            path = Path(file_path).expanduser().resolve()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            return AutomationResult(
+                AutomationStatus.SUCCEEDED,
+                f"Successfully created file at {path}",
+                {"path": str(path)}
+            )
+        except Exception as e:
+            logger.error("automation.file.create.error", extra={"error": str(e)})
+            return AutomationResult(
+                AutomationStatus.FAILED,
+                f"Failed to create file: {str(e)}"
+            )
+
     def switch_to_application(self, app_name: str) -> AutomationResult:
         logger.info("automation.app.switch", extra={"app": app_name})
         return self.open_application(app_name)

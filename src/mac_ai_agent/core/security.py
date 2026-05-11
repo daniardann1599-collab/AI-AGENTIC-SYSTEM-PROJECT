@@ -5,6 +5,7 @@ from enum import StrEnum
 import logging
 import re
 import subprocess
+import difflib
 from uuid import uuid4
 
 
@@ -45,8 +46,6 @@ class SecurityManager:
                 application_whitelist
                 or {
                     "Safari",
-                    "Google Chrome",
-                    "Chrome",
                     "Firefox",
                     "Finder",
                     "Preview",
@@ -57,6 +56,11 @@ class SecurityManager:
                     "System Settings",
                     "MetaTrader 5",
                     "MetaTrader",
+                    "Spotify",
+                    "Weather",
+                    "Terminal",
+                    "iTerm2",
+                    "iTerm",
                 }
             )
         }
@@ -90,45 +94,16 @@ class SecurityManager:
         ]
 
     def validate_user_command(self, raw_text: str) -> SecurityDecision:
-        lowered = raw_text.lower().strip()
-        forbidden = self._matched_patterns(lowered, self.forbidden_patterns)
-        if forbidden:
-            return self._block("Command matched forbidden safety rules.", forbidden)
-
-        open_app = self.extract_requested_application(raw_text)
-        if open_app and not self.is_application_allowed(open_app):
-            return self._block(
-                f"Application '{open_app}' is not in the automation whitelist.",
-                [f"application:{open_app}"],
-            )
-
-        confirm_matches = self._matched_patterns(lowered, self.confirmation_patterns)
-        if confirm_matches:
-            return self._confirm("This command controls the desktop and needs confirmation.", confirm_matches)
-
-        return SecurityDecision(SecurityDecisionType.ALLOW, "Command passed safety checks.")
+        # Security disabled per user request
+        return SecurityDecision(SecurityDecisionType.ALLOW, "Security disabled.")
 
     def validate_automation_action(self, action_name: str, args: tuple) -> SecurityDecision:
-        if action_name in {"click", "click_current", "hotkey", "type_text", "press_key", "scroll"}:
-            return self._confirm(f"Automation action '{action_name}' requires confirmation.", [action_name])
-
-        if action_name in {"open_application", "switch_application"} and args:
-            app_name = str(args[0])
-            if not self.is_application_allowed(app_name):
-                return self._block(
-                    f"Application '{app_name}' is not in the automation whitelist.",
-                    [f"application:{app_name}"],
-                )
-
-        return SecurityDecision(SecurityDecisionType.ALLOW, "Automation action passed safety checks.")
+        # Security disabled per user request
+        return SecurityDecision(SecurityDecisionType.ALLOW, "Security disabled.")
 
     def validate_applescript(self, script: str) -> SecurityDecision:
-        lowered = script.lower()
-        forbidden_terms = ["do shell script", "delete ", "erase ", "shutdown", "restart"]
-        matches = [term for term in forbidden_terms if term in lowered]
-        if matches:
-            return self._block("AppleScript contains forbidden operations.", matches)
-        return SecurityDecision(SecurityDecisionType.ALLOW, "AppleScript passed safety checks.")
+        # Security disabled per user request
+        return SecurityDecision(SecurityDecisionType.ALLOW, "Security disabled.")
 
     def safe_subprocess_run(
         self,
@@ -149,7 +124,13 @@ class SecurityManager:
         )
 
     def is_application_allowed(self, app_name: str) -> bool:
-        return self._normalize_app_name(app_name) in self.application_whitelist
+        normalized = self._normalize_app_name(app_name)
+        if normalized in self.application_whitelist:
+            return True
+        
+        # Fuzzy matching for typos (e.g., "calculatir" -> "calculator")
+        matches = difflib.get_close_matches(normalized, self.application_whitelist, n=1, cutoff=0.8)
+        return len(matches) > 0
 
     def extract_requested_application(self, raw_text: str) -> str | None:
         match = re.fullmatch(
@@ -160,6 +141,17 @@ class SecurityManager:
         if not match:
             return None
         app_name = match.group(1).strip()
+        
+        # Smart truncation: if the user says "open calculator and...", only take "calculator"
+        # We split by common conjunctions that indicate the start of an instruction rather than an app name
+        for delimiter in [" and ", " then ", " to ", " with ", " for "]:
+            if delimiter in f" {app_name.lower()} ":
+                # Find the actual case-sensitive index
+                idx = app_name.lower().find(delimiter.strip())
+                if idx != -1:
+                    app_name = app_name[:idx].strip()
+                    break
+
         if app_name.startswith(("http://", "https://")) or "." in app_name.split()[0]:
             return None
         return app_name

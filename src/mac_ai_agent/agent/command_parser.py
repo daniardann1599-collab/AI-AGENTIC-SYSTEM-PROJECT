@@ -1,9 +1,13 @@
 import re
-
+from typing import Optional
 from mac_ai_agent.core.events import AgentCommand
+from mac_ai_agent.agent.intent_interpreter import IntentInterpreter
 
 
 class CommandParser:
+    def __init__(self, interpreter: Optional[IntentInterpreter] = None) -> None:
+        self.interpreter = interpreter
+
     def parse_many(self, raw_text: str) -> list[AgentCommand]:
         parts = self._split_sequential_request(raw_text)
         return [self.parse(part) for part in parts]
@@ -15,8 +19,25 @@ class CommandParser:
         if not cleaned:
             return AgentCommand(raw_text=raw_text, intent="empty", payload="")
 
+        # Slash commands always take precedence and skip AI interpretation
         if cleaned.startswith("/"):
             return self._parse_slash_command(cleaned, raw_text)
+
+        # Try AI interpretation first if available
+        if self.interpreter:
+            ai_result = self.interpreter.interpret(raw_text)
+            if ai_result:
+                return AgentCommand(
+                    raw_text=raw_text,
+                    intent=ai_result["intent"],
+                    payload=ai_result["payload"]
+                )
+
+        # Fallback to rigid rule-based parsing
+        return self._parse_rigid(cleaned, raw_text)
+
+    def _parse_rigid(self, cleaned: str, raw_text: str) -> AgentCommand:
+        lower_text = cleaned.lower()
 
         prefix_intents = {
             "ocr:": "ocr",

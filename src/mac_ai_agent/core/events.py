@@ -17,7 +17,8 @@ class TaskStatus(StrEnum):
 class AgentCommand:
     raw_text: str
     intent: str
-    payload: str
+    payload: str = ""
+    args: dict[str, Any] = field(default_factory=dict)
     command_id: str = field(default_factory=lambda: str(uuid4()))
 
 

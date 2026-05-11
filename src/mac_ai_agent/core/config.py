@@ -50,7 +50,7 @@ class AppConfig:
             database_path=database_path,
             screenshot_dir=screenshot_dir,
             ollama_host=os.getenv("OLLAMA_HOST", "http://localhost:11434"),
-            ollama_model=os.getenv("OLLAMA_MODEL", "llama3.1"),
+            ollama_model=os.getenv("OLLAMA_MODEL", "llama3.2:3b"),
             tesseract_cmd=os.getenv("TESSERACT_CMD") or None,
             playwright_headless=os.getenv("PLAYWRIGHT_HEADLESS", "false").lower() == "true",
             max_react_iterations=int(os.getenv("MAX_REACT_ITERATIONS", "3")),

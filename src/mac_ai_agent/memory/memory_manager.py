@@ -89,7 +89,7 @@ class MemoryManager:
                 task.task_id,
                 task.command.command_id,
                 task.command.intent,
-                task.command.payload,
+                json.dumps(task.command.payload) if isinstance(task.command.payload, (dict, list)) else str(task.command.payload or ""),
                 task.status.value,
             ),
         )
@@ -104,7 +104,7 @@ class MemoryManager:
             """,
             (
                 task.status.value,
-                result.message if result else "",
+                str(result.message) if result and result.message is not None else "",
                 self._json(result.data if result else {}),
                 task.task_id,
             ),

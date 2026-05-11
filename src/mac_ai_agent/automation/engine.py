@@ -101,6 +101,8 @@ class AutomationEngine:
                 return AutomationResult(AutomationStatus.FAILED, "No automation instruction was provided.")
             case "open_application":
                 return self.desktop.open_application(str(action.args[0]))
+            case "create_file":
+                return self.desktop.create_file(str(action.args[0]), str(action.args[1]))
             case "switch_application":
                 return self.desktop.switch_to_application(str(action.args[0]))
             case "switch_window":
